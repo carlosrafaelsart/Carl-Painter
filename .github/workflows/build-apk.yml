@@ -1,0 +1,623 @@
+name: Compilar AetherStudio APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configurar JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Configurar Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Crear proyecto
+        run: |
+          mkdir -p proyecto/app/src/main/java/com/carlosart/aetherstudio
+          mkdir -p proyecto/app/src/main/res/values
+          cd proyecto
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "AetherStudioNative"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          kotlin.code.style=official
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.carlosart.aetherstudio"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.carlosart.aetherstudio"
+                  minSdk = 29
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+              buildFeatures {
+                  compose = true
+              }
+              composeOptions {
+                  kotlinCompilerExtensionVersion = "1.5.14"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.activity:activity-compose:1.9.1")
+              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="@string/app_name"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">AetherStudio Pro</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/java/com/carlosart/aetherstudio/MainActivity.kt <<'EOF'
+          package com.carlosart.aetherstudio
+
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.Canvas
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.border
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.gestures.detectDragGestures
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.LazyRow
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.lazy.itemsIndexed
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.geometry.toRect
+          import androidx.compose.ui.graphics.*
+          import androidx.compose.ui.graphics.drawscope.DrawScope
+          import androidx.compose.ui.graphics.drawscope.Stroke
+          import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+          import androidx.compose.ui.input.pointer.pointerInput
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+
+          enum class BrushType(val label: String) {
+              INK("Entintado"),
+              SKETCH("Boceto"),
+              PAINT("Pintura"),
+              VECTOR_LINE("Vectorial")
+          }
+
+          data class BlendOption(val label: String, val mode: BlendMode)
+
+          val BLEND_OPTIONS = listOf(
+              BlendOption("Normal", BlendMode.SrcOver),
+              BlendOption("Multiplicar", BlendMode.Multiply),
+              BlendOption("Trama", BlendMode.Screen),
+              BlendOption("Superponer", BlendMode.Overlay),
+              BlendOption("Oscurecer", BlendMode.Darken),
+              BlendOption("Aclarar", BlendMode.Lighten),
+              BlendOption("Sobreexponer", BlendMode.ColorDodge),
+              BlendOption("Subexponer", BlendMode.ColorBurn),
+              BlendOption("Luz Suave", BlendMode.Softlight),
+              BlendOption("Diferencia", BlendMode.Difference)
+          )
+
+          data class StrokeItem(
+              val points: List<Offset>,
+              val color: Color,
+              val strokeWidth: Float,
+              val alpha: Float,
+              val brushType: BrushType,
+              val isEraser: Boolean = false
+          )
+
+          data class DrawLayer(
+              val id: Int,
+              val name: String,
+              val visible: Boolean = true,
+              val opacity: Float = 1f,
+              val blendMode: BlendMode = BlendMode.SrcOver,
+              val strokes: List<StrokeItem> = emptyList()
+          )
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      MaterialTheme(colorScheme = darkColorScheme()) {
+                          AetherStudioNativeScreen()
+                      }
+                  }
+              }
+          }
+
+          @OptIn(ExperimentalMaterial3Api::class)
+          @Composable
+          fun AetherStudioNativeScreen() {
+              val palette = listOf(
+                  Color(0xFFFFFFFF), Color(0xFF00E5FF), Color(0xFFFF3D7F), Color(0xFFFFB800),
+                  Color(0xFF38EF7D), Color(0xFF8E54E9), Color(0xFF111318)
+              )
+
+              var layers by remember {
+                  mutableStateOf(listOf(DrawLayer(1, "Fondo"), DrawLayer(2, "Capa 1")))
+              }
+              var activeLayerIndex by remember { mutableIntStateOf(1) }
+              var nextLayerId by remember { mutableIntStateOf(3) }
+
+              var selectedBrush by remember { mutableStateOf(BrushType.INK) }
+              var brushSize by remember { mutableFloatStateOf(10f) }
+              var brushOpacity by remember { mutableFloatStateOf(1f) }
+              var stabilizer by remember { mutableFloatStateOf(0.35f) }
+              var activeColor by remember { mutableStateOf(Color(0xFF00E5FF)) }
+              var isEraser by remember { mutableStateOf(false) }
+
+              var currentPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+              var showLayersSheet by remember { mutableStateOf(false) }
+              var showBrushesSheet by remember { mutableStateOf(false) }
+
+              val currentLayer = layers.getOrElse(activeLayerIndex) { layers.last() }
+
+              fun newStroke() = StrokeItem(
+                  points = currentPoints,
+                  color = activeColor,
+                  strokeWidth = brushSize,
+                  alpha = if (isEraser) 1f else brushOpacity,
+                  brushType = selectedBrush,
+                  isEraser = isEraser
+              )
+
+              Scaffold(
+                  topBar = {
+                      TopAppBar(
+                          title = { Text("AetherStudio Pro", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+                          actions = {
+                              IconButton(onClick = { isEraser = !isEraser }) {
+                                  Icon(
+                                      imageVector = if (isEraser) Icons.Default.AutoFixHigh else Icons.Default.Brush,
+                                      contentDescription = "Borrador / Pincel",
+                                      tint = if (isEraser) Color(0xFFFF3D7F) else Color(0xFF00E5FF)
+                                  )
+                              }
+                              TextButton(onClick = { showBrushesSheet = true }) {
+                                  Text(selectedBrush.label, color = Color(0xFF00E5FF))
+                              }
+                              TextButton(onClick = { showLayersSheet = true }) {
+                                  Text("Capas (${layers.size})", color = Color.White)
+                              }
+                              IconButton(
+                                  onClick = {
+                                      val target = layers[activeLayerIndex]
+                                      if (target.strokes.isNotEmpty()) {
+                                          val updated = layers.toMutableList()
+                                          updated[activeLayerIndex] = target.copy(strokes = target.strokes.dropLast(1))
+                                          layers = updated
+                                      }
+                                  }
+                              ) {
+                                  Icon(Icons.Default.Undo, contentDescription = "Deshacer")
+                              }
+                          }
+                      )
+                  }
+              ) { innerPadding ->
+                  Column(
+                      modifier = Modifier
+                          .fillMaxSize()
+                          .padding(innerPadding)
+                          .background(Color(0xFF0F1115))
+                  ) {
+                      Box(
+                          modifier = Modifier
+                              .weight(1f)
+                              .fillMaxWidth()
+                              .padding(10.dp)
+                              .clip(RoundedCornerShape(14.dp))
+                              .background(Color(0xFF1A1D24))
+                              .pointerInput(activeLayerIndex, selectedBrush, brushSize, brushOpacity, stabilizer, activeColor, isEraser) {
+                                  detectDragGestures(
+                                      onDragStart = { start -> currentPoints = listOf(start) },
+                                      onDrag = { change, _ ->
+                                          change.consume()
+                                          val prev = currentPoints.lastOrNull() ?: change.position
+                                          val smoothed = Offset(
+                                              x = prev.x + (change.position.x - prev.x) * (1f - stabilizer),
+                                              y = prev.y + (change.position.y - prev.y) * (1f - stabilizer)
+                                          )
+                                          currentPoints = currentPoints + smoothed
+                                      },
+                                      onDragEnd = {
+                                          if (currentPoints.isNotEmpty()) {
+                                              val updated = layers.toMutableList()
+                                              val target = updated[activeLayerIndex]
+                                              updated[activeLayerIndex] = target.copy(strokes = target.strokes + newStroke())
+                                              layers = updated
+                                          }
+                                          currentPoints = emptyList()
+                                      },
+                                      onDragCancel = { currentPoints = emptyList() }
+                                  )
+                              }
+                      ) {
+                          Canvas(modifier = Modifier.fillMaxSize()) {
+                              layers.forEachIndexed { index, layer ->
+                                  if (layer.visible) {
+                                      drawIntoCanvas { canvas ->
+                                          val paint = Paint().apply {
+                                              alpha = layer.opacity
+                                              blendMode = layer.blendMode
+                                          }
+                                          canvas.saveLayer(size.toRect(), paint)
+                                          layer.strokes.forEach { drawStrokeItem(it) }
+                                          if (index == activeLayerIndex && currentPoints.isNotEmpty()) {
+                                              drawStrokeItem(newStroke())
+                                          }
+                                          canvas.restore()
+                                      }
+                                  }
+                              }
+                          }
+                      }
+
+                      Column(
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .background(Color(0xFF151820))
+                              .padding(horizontal = 12.dp, vertical = 8.dp)
+                      ) {
+                          LazyRow(
+                              horizontalArrangement = Arrangement.spacedBy(10.dp),
+                              verticalAlignment = Alignment.CenterVertically
+                          ) {
+                              items(palette) { color ->
+                                  val selected = color == activeColor && !isEraser
+                                  Box(
+                                      modifier = Modifier
+                                          .size(30.dp)
+                                          .clip(CircleShape)
+                                          .background(color)
+                                          .border(
+                                              width = if (selected) 3.dp else 1.dp,
+                                              color = if (selected) Color(0xFF00E5FF) else Color.Gray,
+                                              shape = CircleShape
+                                          )
+                                          .clickable {
+                                              isEraser = false
+                                              activeColor = color
+                                          }
+                                  )
+                              }
+                          }
+
+                          Spacer(modifier = Modifier.height(6.dp))
+
+                          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                              Text("Grosor", fontSize = 12.sp, modifier = Modifier.width(68.dp))
+                              Slider(
+                                  value = brushSize,
+                                  onValueChange = { brushSize = it },
+                                  valueRange = 2f..48f,
+                                  modifier = Modifier.weight(1f)
+                              )
+                              Text("${brushSize.toInt()}px", fontSize = 12.sp, modifier = Modifier.width(42.dp))
+                          }
+
+                          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                              Text("Estab.", fontSize = 12.sp, modifier = Modifier.width(68.dp))
+                              Slider(
+                                  value = stabilizer,
+                                  onValueChange = { stabilizer = it },
+                                  valueRange = 0f..0.85f,
+                                  modifier = Modifier.weight(1f)
+                              )
+                              Text("${(stabilizer * 100).toInt()}%", fontSize = 12.sp, modifier = Modifier.width(42.dp))
+                          }
+                      }
+                  }
+              }
+
+              if (showBrushesSheet) {
+                  ModalBottomSheet(onDismissRequest = { showBrushesSheet = false }) {
+                      Column(modifier = Modifier.padding(16.dp)) {
+                          Text("Motor de Pinceles", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                          Spacer(modifier = Modifier.height(12.dp))
+                          BrushType.entries.forEach { type ->
+                              val isSelected = type == selectedBrush
+                              ListItem(
+                                  headlineContent = { Text(type.label) },
+                                  supportingContent = {
+                                      Text(
+                                          when (type) {
+                                              BrushType.INK -> "Trazo firme continuo para entintado"
+                                              BrushType.SKETCH -> "Trazo suave de baja densidad para boceto"
+                                              BrushType.PAINT -> "Pincel pictórico redondeado"
+                                              BrushType.VECTOR_LINE -> "Segmento geométrico directo entre inicio y fin"
+                                          }
+                                      )
+                                  },
+                                  trailingContent = {
+                                      if (isSelected) Icon(Icons.Default.Check, contentDescription = null)
+                                  },
+                                  modifier = Modifier
+                                      .clip(RoundedCornerShape(10.dp))
+                                      .background(if (isSelected) Color(0xFF232938) else Color.Transparent)
+                                      .clickable {
+                                          selectedBrush = type
+                                          isEraser = false
+                                          showBrushesSheet = false
+                                      }
+                              )
+                          }
+                          Spacer(modifier = Modifier.height(8.dp))
+                          Text("Opacidad: ${(brushOpacity * 100).toInt()}%", fontSize = 13.sp)
+                          Slider(value = brushOpacity, onValueChange = { brushOpacity = it }, valueRange = 0.1f..1f)
+                      }
+                  }
+              }
+
+              if (showLayersSheet) {
+                  ModalBottomSheet(onDismissRequest = { showLayersSheet = false }) {
+                      Column(modifier = Modifier.padding(16.dp)) {
+                          Row(
+                              modifier = Modifier.fillMaxWidth(),
+                              horizontalArrangement = Arrangement.SpaceBetween,
+                              verticalAlignment = Alignment.CenterVertically
+                          ) {
+                              Text("Capas y Fusión", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                              Button(
+                                  onClick = {
+                                      layers = layers + DrawLayer(nextLayerId, "Capa $nextLayerId")
+                                      nextLayerId += 1
+                                      activeLayerIndex = layers.lastIndex
+                                  }
+                              ) {
+                                  Icon(Icons.Default.Add, contentDescription = null)
+                                  Spacer(modifier = Modifier.width(4.dp))
+                                  Text("Nueva")
+                              }
+                          }
+
+                          Spacer(modifier = Modifier.height(10.dp))
+                          Text("Modo de fusión de ${currentLayer.name}:", fontSize = 13.sp, color = Color(0xFF00E5FF))
+                          Spacer(modifier = Modifier.height(6.dp))
+
+                          LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                              items(BLEND_OPTIONS) { option ->
+                                  FilterChip(
+                                      selected = currentLayer.blendMode == option.mode,
+                                      onClick = {
+                                          val updated = layers.toMutableList()
+                                          updated[activeLayerIndex] = updated[activeLayerIndex].copy(blendMode = option.mode)
+                                          layers = updated
+                                      },
+                                      label = { Text(option.label) }
+                                  )
+                              }
+                          }
+
+                          Spacer(modifier = Modifier.height(8.dp))
+                          Text("Opacidad de capa: ${(currentLayer.opacity * 100).toInt()}%", fontSize = 13.sp)
+                          Slider(
+                              value = currentLayer.opacity,
+                              onValueChange = { value ->
+                                  val updated = layers.toMutableList()
+                                  updated[activeLayerIndex] = updated[activeLayerIndex].copy(opacity = value)
+                                  layers = updated
+                              },
+                              valueRange = 0.05f..1f
+                          )
+
+                          Spacer(modifier = Modifier.height(8.dp))
+
+                          LazyColumn(
+                              verticalArrangement = Arrangement.spacedBy(8.dp),
+                              modifier = Modifier.heightIn(max = 260.dp)
+                          ) {
+                              itemsIndexed(layers.reversed()) { revIdx, layer ->
+                                  val actualIdx = layers.lastIndex - revIdx
+                                  val isCurrent = actualIdx == activeLayerIndex
+                                  val blendName = BLEND_OPTIONS.find { it.mode == layer.blendMode }?.label ?: "Normal"
+
+                                  Row(
+                                      modifier = Modifier
+                                          .fillMaxWidth()
+                                          .clip(RoundedCornerShape(10.dp))
+                                          .background(if (isCurrent) Color(0xFF242B3D) else Color(0xFF191D26))
+                                          .clickable { activeLayerIndex = actualIdx }
+                                          .padding(10.dp),
+                                      verticalAlignment = Alignment.CenterVertically
+                                  ) {
+                                      IconButton(
+                                          onClick = {
+                                              val updated = layers.toMutableList()
+                                              updated[actualIdx] = layer.copy(visible = !layer.visible)
+                                              layers = updated
+                                          }
+                                      ) {
+                                          Icon(
+                                              imageVector = if (layer.visible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                              contentDescription = "Visibilidad"
+                                          )
+                                      }
+
+                                      Column(modifier = Modifier.weight(1f)) {
+                                          Text(layer.name, fontWeight = FontWeight.SemiBold)
+                                          Text(
+                                              "$blendName · ${(layer.opacity * 100).toInt()}%",
+                                              fontSize = 12.sp,
+                                              color = Color.LightGray
+                                          )
+                                      }
+
+                                      if (layers.size > 1) {
+                                          IconButton(
+                                              onClick = {
+                                                  val updated = layers.toMutableList()
+                                                  updated.removeAt(actualIdx)
+                                                  var next = activeLayerIndex
+                                                  if (actualIdx < next || next > updated.lastIndex) next--
+                                                  activeLayerIndex = next.coerceAtLeast(0)
+                                                  layers = updated
+                                              }
+                                          ) {
+                                              Icon(Icons.Default.Delete, contentDescription = "Eliminar capa")
+                                          }
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          private fun DrawScope.drawStrokeItem(stroke: StrokeItem) {
+              if (stroke.points.isEmpty()) return
+              val mode = if (stroke.isEraser) BlendMode.Clear else BlendMode.SrcOver
+
+              if (stroke.brushType == BrushType.VECTOR_LINE && stroke.points.size >= 2) {
+                  drawLine(
+                      color = stroke.color,
+                      start = stroke.points.first(),
+                      end = stroke.points.last(),
+                      strokeWidth = stroke.strokeWidth,
+                      alpha = stroke.alpha,
+                      cap = StrokeCap.Round,
+                      blendMode = mode
+                  )
+                  return
+              }
+
+              if (stroke.points.size == 1) {
+                  drawCircle(
+                      color = stroke.color,
+                      radius = stroke.strokeWidth / 2f,
+                      center = stroke.points.first(),
+                      alpha = stroke.alpha,
+                      blendMode = mode
+                  )
+                  return
+              }
+
+              val path = Path().apply {
+                  moveTo(stroke.points.first().x, stroke.points.first().y)
+                  for (i in 1 until stroke.points.size) {
+                      val prev = stroke.points[i - 1]
+                      val curr = stroke.points[i]
+                      quadraticBezierTo(prev.x, prev.y, (prev.x + curr.x) / 2f, (prev.y + curr.y) / 2f)
+                  }
+                  lineTo(stroke.points.last().x, stroke.points.last().y)
+              }
+
+              val effectiveAlpha =
+                  if (stroke.brushType == BrushType.SKETCH && !stroke.isEraser) stroke.alpha * 0.45f
+                  else stroke.alpha
+
+              drawPath(
+                  path = path,
+                  color = stroke.color,
+                  alpha = effectiveAlpha,
+                  style = Stroke(width = stroke.strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                  blendMode = mode
+              )
+          }
+          EOF
+
+      - name: Compilar APK Debug
+        working-directory: proyecto
+        run: gradle assembleDebug --stacktrace
+
+      - name: Subir APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AetherStudio-Debug-APK
+          path: proyecto/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
